@@ -1,0 +1,1434 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>廊下空気読み</title>
+  <!-- Tailwind CSS via CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Three.js r160 via unpkg CDN -->
+  <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;900&display=swap" rel="stylesheet" />
+  <style>
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #16181a;
+      font-family: 'Noto Sans JP', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+
+    /* Fullscreen 3D canvas container with lo-fi Japanese office color grade */
+    #canvas-container {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      filter: saturate(0.76) contrast(1.07) brightness(0.97);
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+
+    /* Subtle film grain + vignette */
+    .grain-overlay {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 5;
+      opacity: 0.075;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+      background-size: 160px 160px;
+    }
+
+    .vignette-overlay {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 6;
+      background: radial-gradient(circle at 50% 45%, rgba(0, 0, 0, 0) 44%, rgba(6, 10, 12, 0.62) 100%);
+    }
+
+    #awkward-vignette {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 7;
+      opacity: 0;
+      transition: opacity 0.16s ease;
+      background: radial-gradient(circle at 50% 50%, rgba(0, 0, 0, 0) 42%, rgba(220, 38, 38, 0.56) 100%);
+    }
+
+    .overlay-screen {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      pointer-events: auto;
+    }
+
+    .game-btn {
+      position: relative;
+      z-index: 101;
+      pointer-events: auto !important;
+      cursor: pointer;
+      transition: transform 0.08s ease, background-color 0.12s ease, opacity 0.12s ease, box-shadow 0.12s ease;
+    }
+    .game-btn:active {
+      transform: scale(0.95);
+    }
+
+    @keyframes toastPop {
+      0% { opacity: 0; transform: translate(-50%, 8px) scale(0.92); }
+      16% { opacity: 1; transform: translate(-50%, 0) scale(1); }
+      78% { opacity: 1; transform: translate(-50%, -2px) scale(1); }
+      100% { opacity: 0; transform: translate(-50%, -14px) scale(0.96); }
+    }
+    .toast-anim {
+      animation: toastPop 0.55s ease-out forwards;
+    }
+
+    @keyframes badgePulse {
+      0%, 100% { transform: translate(-50%, -50%) scale(1); }
+      50% { transform: translate(-50%, -50%) scale(1.06); }
+    }
+    .feint-pulse {
+      animation: badgePulse 0.35s ease-in-out infinite;
+    }
+
+    @keyframes bossBorderPulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.45); border-color: rgba(251, 191, 36, 0.85); }
+      50% { box-shadow: 0 0 22px 4px rgba(244, 63, 94, 0.65); border-color: rgba(254, 205, 211, 1); }
+    }
+    .boss-pulse {
+      animation: bossBorderPulse 0.6s ease-in-out infinite;
+    }
+  </style>
+</head>
+<body>
+  <!-- 3D Viewport -->
+  <div id="canvas-container"></div>
+  <div class="grain-overlay"></div>
+  <div class="vignette-overlay"></div>
+  <div id="awkward-vignette"></div>
+
+  <!-- Floating 2D Overhead NPC Indicator (projected from 3D world position) -->
+  <div id="npc-badge" class="fixed z-20 pointer-events-none hidden -translate-x-1/2 -translate-y-1/2">
+    <div id="npc-badge-inner" class="flex flex-col items-center gap-0.5 px-3 py-1 rounded-2xl bg-neutral-950/82 backdrop-blur-md border border-white/25 text-white shadow-xl whitespace-nowrap">
+      <span id="npc-badge-role" class="text-[10px] font-bold tracking-wide text-amber-300 leading-none">普通の会社員</span>
+      <span id="npc-badge-hint" class="text-sm sm:text-base font-black leading-tight">← 左へ来る</span>
+    </div>
+  </div>
+
+  <!-- In-Game HUD -->
+  <div id="hud" class="fixed inset-0 z-30 pointer-events-none hidden">
+    <!-- Top Bar -->
+    <div class="absolute top-3 left-3 right-3 sm:top-5 sm:left-5 sm:right-5 flex items-start justify-between gap-2">
+      <!-- Floor / Score / Air Gauge -->
+      <div class="flex flex-col gap-1.5">
+        <div class="flex items-center gap-2 bg-neutral-950/75 backdrop-blur-md border border-white/15 rounded-2xl px-3 py-1.5 text-white shadow-lg">
+          <div class="flex items-baseline gap-0.5 pr-2 border-r border-white/15">
+            <span id="floor-value" class="text-2xl sm:text-3xl font-black text-amber-300 tabular-nums leading-none">1</span>
+            <span class="text-xs font-bold text-amber-200/80">F</span>
+          </div>
+          <div class="flex flex-col leading-tight pr-2 border-r border-white/15">
+            <span class="text-[9px] text-white/55 tracking-wider">スコア</span>
+            <span id="score-value" class="text-sm sm:text-base font-black tabular-nums">0</span>
+          </div>
+          <div class="flex flex-col leading-tight">
+            <span class="text-[9px] text-white/55 tracking-wider">回避数</span>
+            <span id="dodge-value" class="text-sm sm:text-base font-black tabular-nums text-sky-300">0</span>
+          </div>
+        </div>
+
+        <!-- Air Gauge ("空気ゲージ") -->
+        <div class="bg-neutral-950/70 backdrop-blur-md border border-white/15 rounded-xl px-2.5 py-1.5 w-44 sm:w-52 shadow-lg">
+          <div class="flex justify-between text-[10px] text-white/85 mb-1">
+            <span>空気ゲージ</span>
+            <span id="air-label" class="font-bold text-emerald-300 tabular-nums">100%</span>
+          </div>
+          <div class="w-full h-1.5 rounded-full bg-black/55 overflow-hidden border border-white/10">
+            <div id="air-bar" class="h-full w-full bg-emerald-400 transition-all duration-150"></div>
+          </div>
+        </div>
+
+        <!-- 15s Tempo Ramp Indicator -->
+        <div id="tempo-card" class="bg-neutral-950/70 backdrop-blur-md border border-white/15 rounded-xl px-2.5 py-1.5 w-44 sm:w-52 shadow-lg">
+          <div class="flex justify-between items-center text-[10px] mb-1">
+            <span class="text-white/75 font-bold tracking-wider">TEMPO</span>
+            <span id="tempo-label" class="font-black text-sky-300 tabular-nums">1.00x</span>
+          </div>
+          <div class="w-full h-1.5 rounded-full bg-black/55 overflow-hidden border border-white/10">
+            <div id="tempo-bar" class="h-full w-0 bg-gradient-to-r from-sky-400 via-amber-400 to-rose-500 transition-all duration-75"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Mute Toggle -->
+      <button id="mute-btn" type="button" class="game-btn px-3 py-1.5 rounded-full bg-neutral-950/75 hover:bg-neutral-800/85 backdrop-blur-md border border-white/20 text-white text-xs font-bold shadow-lg">
+        音: ON
+      </button>
+    </div>
+
+    <!-- 10-Streak Progress Card (Desktop/Tablet) -->
+    <div id="streak-card" class="fixed top-3 left-1/2 -translate-x-1/2 hidden sm:flex flex-col items-center bg-neutral-950/75 backdrop-blur-md border border-white/15 rounded-2xl px-3.5 py-1.5 text-white shadow-lg min-w-[208px]">
+      <div class="flex items-center justify-between w-full text-[10px] font-bold mb-1">
+        <span class="text-white/75">連続正解（昇格まで）</span>
+        <span id="streak-value" class="text-amber-300 tabular-nums">0 / 10</span>
+      </div>
+      <div id="streak-segments" class="grid grid-cols-10 gap-1 w-full">
+        <div class="h-2 rounded-sm bg-white/15"></div>
+        <div class="h-2 rounded-sm bg-white/15"></div>
+        <div class="h-2 rounded-sm bg-white/15"></div>
+        <div class="h-2 rounded-sm bg-white/15"></div>
+        <div class="h-2 rounded-sm bg-white/15"></div>
+        <div class="h-2 rounded-sm bg-white/15"></div>
+        <div class="h-2 rounded-sm bg-white/15"></div>
+        <div class="h-2 rounded-sm bg-white/15"></div>
+        <div class="h-2 rounded-sm bg-white/15"></div>
+        <div class="h-2 rounded-sm bg-white/15"></div>
+      </div>
+    </div>
+
+    <!-- Mobile Streak Pill -->
+    <div id="streak-card-mobile" class="fixed top-[104px] right-3 sm:hidden bg-neutral-950/75 backdrop-blur-md border border-white/15 rounded-xl px-2.5 py-1 text-[11px] font-black text-amber-300 tabular-nums shadow-lg">
+      連続 <span id="streak-value-mobile">0</span>/10
+    </div>
+
+    <!-- Toast Notification Container -->
+    <div id="toast-container" class="fixed left-1/2 top-[28%] z-40 pointer-events-none"></div>
+
+    <!-- Decision Timer Bar & 3 Bottom Action Controls -->
+    <div class="fixed bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 w-[94%] max-w-md flex flex-col items-center gap-2 pointer-events-auto z-40">
+      <!-- Countdown Bar -->
+      <div class="w-full bg-neutral-950/75 backdrop-blur-md border border-white/15 rounded-full px-3 py-1 flex items-center gap-2 shadow-lg">
+        <span class="text-[10px] text-white/70 shrink-0">判断リミット</span>
+        <div class="flex-1 h-1.5 rounded-full bg-black/55 overflow-hidden">
+          <div id="timer-bar" class="h-full w-full bg-emerald-400 transition-all duration-75"></div>
+        </div>
+        <span id="timer-label" class="text-[10px] font-bold text-white/90 tabular-nums w-8 text-right">3.0s</span>
+      </div>
+
+      <!-- 3 Crisp Controls: Dodge Left / Stop & Yield / Dodge Right -->
+      <div class="w-full grid grid-cols-3 gap-2 sm:gap-3 bg-gradient-to-b from-neutral-300/15 to-neutral-950/75 backdrop-blur-xl border border-white/25 rounded-3xl p-2 sm:p-2.5 shadow-2xl">
+        <button id="btn-left" type="button" class="game-btn h-16 sm:h-[70px] rounded-2xl bg-gradient-to-b from-sky-400 to-sky-600 text-white font-black shadow-lg border-2 border-sky-200/75 flex flex-col items-center justify-center leading-none gap-1">
+          <span class="text-base sm:text-lg tracking-tight">← 左へよける</span>
+          <span class="text-[10px] font-bold opacity-85">LEFT (← / A)</span>
+        </button>
+
+        <button id="btn-yield" type="button" class="game-btn h-16 sm:h-[70px] rounded-2xl bg-gradient-to-b from-amber-300 to-amber-500 text-neutral-950 font-black shadow-lg border-2 border-amber-100/85 flex flex-col items-center justify-center leading-none gap-1">
+          <span class="text-sm sm:text-base tracking-tight">↓ 止まって譲る</span>
+          <span class="text-[10px] font-bold opacity-80">BOW (↓ / S)</span>
+        </button>
+
+        <button id="btn-right" type="button" class="game-btn h-16 sm:h-[70px] rounded-2xl bg-gradient-to-b from-emerald-400 to-emerald-600 text-white font-black shadow-lg border-2 border-emerald-200/75 flex flex-col items-center justify-center leading-none gap-1">
+          <span class="text-base sm:text-lg tracking-tight">右へよける →</span>
+          <span class="text-[10px] font-bold opacity-85">RIGHT (→ / D)</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Start Screen Overlay -->
+  <div id="start-screen" class="overlay-screen flex items-center justify-center bg-black/52 backdrop-blur-[3px] px-4 py-4 overflow-y-auto">
+    <div class="max-w-lg w-full bg-neutral-950/88 backdrop-blur-xl border border-white/15 rounded-3xl p-5 sm:p-6 shadow-2xl text-white text-center my-auto">
+      <div class="inline-block px-3 py-1 rounded-full bg-white/10 border border-white/15 text-[10px] sm:text-[11px] tracking-widest text-white/80 mb-2">
+        社内廊下すれ違いシミュレーター
+      </div>
+      <h1 class="text-3xl sm:text-4xl font-black tracking-tight mb-2 drop-shadow">
+        廊下空気読み
+      </h1>
+      <p class="text-xs text-white/75 leading-relaxed mb-4">
+        狭いオフィスの廊下ですれ違う相手を見極め、<br />
+        気まずい<strong class="text-rose-300">「お見合い」</strong>や<strong class="text-amber-300">「失礼」</strong>を回避せよ！
+      </p>
+
+      <!-- Color-Coded Rule Card -->
+      <div class="space-y-2 text-left text-[11px] mb-4">
+        <div class="bg-sky-500/12 border border-sky-400/35 rounded-2xl p-2.5 sm:p-3">
+          <div class="font-black text-sky-300 mb-1 flex items-center gap-1.5">
+            <span class="px-1.5 py-0.5 rounded bg-sky-400 text-neutral-950 text-[10px]">← / → よける</span>
+            <span>相手と「逆側」によけろ！</span>
+          </div>
+          <p class="text-white/85 leading-relaxed pl-1">
+            ・<strong>普通の会社員</strong>：寄ってくる側と逆へ（同じ側だとお見合い！）<br />
+            ・<strong>スマホ歩き</strong>：下を向いてふらつく側と逆の空いた方へ<br />
+            ・<strong>フェイント陽キャ</strong>：途中で方向転換！変わった後の逆側へ
+          </p>
+        </div>
+
+        <div class="bg-amber-500/12 border border-amber-400/35 rounded-2xl p-2.5 sm:p-3">
+          <div class="font-black text-amber-300 mb-1 flex items-center gap-1.5">
+            <span class="px-1.5 py-0.5 rounded bg-amber-400 text-neutral-950 text-[10px]">↓ 止まって譲る</span>
+            <span>礼儀と安全を優先！</span>
+          </div>
+          <p class="text-white/85 leading-relaxed pl-1">
+            ・<strong>部長・上司</strong>：大きな体格＆ネクタイ。止まって丁寧に会釈<br />
+            ・<strong>台車スタッフ</strong>：広い台車で廊下が塞がっている。端で待機
+          </p>
+        </div>
+
+        <div class="bg-white/5 border border-white/15 rounded-xl px-3 py-2 text-[10px] sm:text-[11px] text-white/85 leading-relaxed">
+          <strong class="text-emerald-300">【昇格ルール】</strong>
+          <strong>10連続正解</strong>で次の階へ（速度UP＋空気ゲージ+25%回復）。空気ゲージが0%になるとゲームオーバー。
+        </div>
+      </div>
+
+      <button id="start-btn" type="button" class="game-btn w-full py-3.5 sm:py-4 rounded-2xl bg-white hover:bg-neutral-100 text-neutral-950 font-black text-base shadow-xl">
+        スタート（1Fへ）
+      </button>
+      <div class="mt-2.5 text-[10px] text-white/55">
+        操作：← / A（左へよける） ・ ↓ / S（止まって譲る） ・ → / D（右へよける）
+      </div>
+    </div>
+  </div>
+
+  <!-- Game Over Overlay -->
+  <div id="gameover-screen" class="overlay-screen hidden flex-col items-center justify-center bg-black/62 backdrop-blur-md px-5">
+    <div class="max-w-sm w-full bg-neutral-950/92 backdrop-blur-xl border border-rose-400/35 rounded-3xl p-6 sm:p-7 shadow-2xl text-white text-center">
+      <div class="text-xs font-bold tracking-widest text-rose-300 mb-1">あ、すいません…</div>
+      <h2 class="text-2xl font-black mb-4">廊下の空気が限界に</h2>
+
+      <div class="bg-white/5 border border-white/10 rounded-2xl p-4 mb-4 space-y-2 text-sm">
+        <div class="flex justify-between text-xs text-white/70">
+          <span>到達フロア</span>
+          <span id="final-floor" class="font-black text-amber-300 text-base">1F</span>
+        </div>
+        <div class="flex justify-between text-xs text-white/70">
+          <span>最大連続正解</span>
+          <span id="final-max-streak" class="font-black text-emerald-300 text-base">0</span>
+        </div>
+        <div class="flex justify-between text-xs text-white/70">
+          <span>累計回避数</span>
+          <span id="final-dodges" class="font-black text-sky-300 text-base">0</span>
+        </div>
+        <div class="flex justify-between text-xs text-white/70">
+          <span>累計スコア</span>
+          <span id="final-score" class="font-black text-white text-base">0</span>
+        </div>
+        <div id="final-reason" class="pt-2 border-t border-white/10 text-xs text-rose-200/95">
+          お見合いが重なりました。
+        </div>
+      </div>
+
+      <!-- Share-ready summary copy button -->
+      <button id="copy-share-btn" type="button" class="game-btn w-full py-2.5 rounded-2xl bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/45 text-sky-200 text-xs font-bold mb-2.5">
+        結果をコピーしてシェア
+      </button>
+      <div id="copy-feedback" class="text-[10px] text-emerald-300 h-4 mb-1"></div>
+
+      <button id="retry-btn" type="button" class="game-btn w-full py-3.5 rounded-2xl bg-white hover:bg-neutral-100 text-neutral-950 font-black text-base shadow-xl mb-2">
+        もう一度
+      </button>
+      <button id="back-title-btn" type="button" class="game-btn w-full py-2.5 rounded-2xl bg-white/10 hover:bg-white/20 border border-white/15 text-white/90 text-xs font-bold">
+        タイトル・ルールへ戻る
+      </button>
+    </div>
+  </div>
+
+  <script>
+    document.addEventListener('DOMContentLoaded', () => {
+      // =========================================================
+      // 1. WEB AUDIO API PROCEDURAL SOUND ENGINE
+      // =========================================================
+      const AudioEngine = (() => {
+        let ctx = null;
+        let muted = false;
+        let initialized = false;
+        let humGain = null;
+
+        function init() {
+          if (initialized) return;
+          try {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return;
+            ctx = new AudioCtx();
+            // Subtle fluorescent tube hum
+            const humOsc = ctx.createOscillator();
+            humGain = ctx.createGain();
+            humOsc.type = 'sawtooth';
+            humOsc.frequency.value = 100;
+            const filter = ctx.createBiquadFilter();
+            filter.type = 'lowpass';
+            filter.frequency.value = 170;
+            humGain.gain.value = muted ? 0 : 0.006;
+            humOsc.connect(filter);
+            filter.connect(humGain);
+            humGain.connect(ctx.destination);
+            humOsc.start();
+            initialized = true;
+          } catch (e) {
+            console.warn('Web Audio skipped:', e);
+          }
+        }
+
+        function resume() {
+          if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+        }
+
+        function setMuted(m) {
+          muted = m;
+          if (humGain && ctx) {
+            humGain.gain.setTargetAtTime(muted ? 0 : 0.006, ctx.currentTime, 0.05);
+          }
+        }
+
+        function tone(freq, endFreq, dur, type = 'sine', vol = 0.06, delay = 0) {
+          if (!ctx || muted || ctx.state !== 'running') return;
+          try {
+            const now = ctx.currentTime + delay;
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = type;
+            osc.frequency.setValueAtTime(freq, now);
+            if (endFreq !== null) {
+              osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + dur);
+            }
+            gain.gain.setValueAtTime(vol, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now);
+            osc.stop(now + dur + 0.02);
+          } catch (_) {}
+        }
+
+        return {
+          init,
+          resume,
+          setMuted,
+          isMuted: () => muted,
+          playFootstep: () => tone(92 + Math.random() * 20, 38, 0.055, 'triangle', 0.022),
+          playSwoosh: () => tone(320, 920, 0.14, 'sine', 0.045),
+          playYieldChime: () => {
+            tone(659.25, null, 0.14, 'sine', 0.05, 0);
+            tone(880, null, 0.22, 'sine', 0.05, 0.06);
+          },
+          playCorrectChime: () => {
+            tone(783.99, null, 0.1, 'sine', 0.05, 0);
+            tone(1046.5, null, 0.18, 'sine', 0.045, 0.05);
+          },
+          playAwkwardBuzzer: () => {
+            // Classic two-tone awkward "boo/err"
+            tone(220, 195, 0.14, 'sawtooth', 0.065, 0);
+            tone(165, 130, 0.24, 'sawtooth', 0.075, 0.11);
+          },
+          playFeintAlert: () => {
+            tone(520, 740, 0.08, 'triangle', 0.045, 0);
+          },
+          playFloorUpFanfare: () => {
+            tone(523.25, null, 0.14, 'sine', 0.06, 0);
+            tone(659.25, null, 0.14, 'sine', 0.06, 0.09);
+            tone(783.99, null, 0.16, 'sine', 0.06, 0.18);
+            tone(1046.5, null, 0.34, 'sine', 0.06, 0.28);
+          },
+        };
+      })();
+
+      // =========================================================
+      // 2. PROCEDURAL CANVAS TEXTURES
+      // =========================================================
+      function createFloorTexture() {
+        const c = document.createElement('canvas');
+        c.width = 512; c.height = 512;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#9ea6a8';
+        ctx.fillRect(0, 0, 512, 512);
+        const step = 128;
+        for (let y = 0; y < 512; y += step) {
+          for (let x = 0; x < 512; x += step) {
+            const shade = ((x + y) / step) % 2 === 0 ? 162 : 150;
+            ctx.fillStyle = `rgb(${shade},${shade + 4},${shade + 5})`;
+            ctx.fillRect(x + 2, y + 2, step - 4, step - 4);
+          }
+        }
+        // Subtle scuff marks
+        for (let i = 0; i < 220; i++) {
+          ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.035)' : 'rgba(40,45,48,0.04)';
+          ctx.fillRect(Math.random() * 512, Math.random() * 512, 10 + Math.random() * 24, 2);
+        }
+        const tex = new THREE.CanvasTexture(c);
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.repeat.set(2, 18);
+        return tex;
+      }
+
+      function createWallTexture() {
+        const c = document.createElement('canvas');
+        c.width = 512; c.height = 512;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#d4d9d8';
+        ctx.fillRect(0, 0, 512, 512);
+        const g = ctx.createLinearGradient(0, 0, 0, 512);
+        g.addColorStop(0, 'rgba(175,186,184,0.32)');
+        g.addColorStop(0.5, 'rgba(255,255,255,0.08)');
+        g.addColorStop(1, 'rgba(108,118,118,0.45)');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, 512, 512);
+        // Baseboard
+        ctx.fillStyle = '#6f7778';
+        ctx.fillRect(0, 480, 512, 32);
+        const tex = new THREE.CanvasTexture(c);
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.ClampToEdgeWrapping;
+        tex.repeat.set(10, 1);
+        return tex;
+      }
+
+      function createExitSignTexture() {
+        const c = document.createElement('canvas');
+        c.width = 256; c.height = 96;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#0c8a4b';
+        ctx.fillRect(0, 0, 256, 96);
+        ctx.strokeStyle = '#e8fff3';
+        ctx.lineWidth = 6;
+        ctx.strokeRect(4, 4, 248, 88);
+        ctx.fillStyle = '#e8fff3';
+        ctx.font = 'bold 42px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('非常口', 142, 50);
+        ctx.fillRect(24, 20, 46, 56);
+        ctx.fillStyle = '#0c8a4b';
+        ctx.beginPath();
+        ctx.arc(47, 34, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillRect(42, 42, 10, 18);
+        return new THREE.CanvasTexture(c);
+      }
+
+      function createBulletinTexture() {
+        const c = document.createElement('canvas');
+        c.width = 256; c.height = 180;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#b79268';
+        ctx.fillRect(0, 0, 256, 180);
+        ctx.strokeStyle = '#5f4933';
+        ctx.lineWidth = 10;
+        ctx.strokeRect(5, 5, 246, 170);
+        // Pinned notices
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(22, 24, 72, 92);
+        ctx.fillStyle = '#fef3c7';
+        ctx.fillRect(108, 30, 66, 80);
+        ctx.fillStyle = '#e0f2fe';
+        ctx.fillRect(184, 22, 50, 96);
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillRect(32, 42, 52, 6);
+        ctx.fillRect(32, 58, 44, 5);
+        ctx.fillRect(116, 48, 48, 6);
+        return new THREE.CanvasTexture(c);
+      }
+
+      function createFaceTexture(skin = '#e0c6ad', lookingDown = false, stern = false) {
+        const c = document.createElement('canvas');
+        c.width = 256; c.height = 256;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = skin;
+        ctx.fillRect(0, 0, 256, 256);
+        // Eyebrows
+        ctx.fillStyle = '#241f1d';
+        ctx.beginPath();
+        if (stern) {
+          ctx.ellipse(90, 96, 24, 6, 0.22, 0, Math.PI * 2);
+          ctx.ellipse(166, 96, 24, 6, -0.22, 0, Math.PI * 2);
+        } else {
+          ctx.ellipse(92, 102, 20, 4.5, -0.04, 0, Math.PI * 2);
+          ctx.ellipse(164, 102, 20, 4.5, 0.04, 0, Math.PI * 2);
+        }
+        ctx.fill();
+        // Eyes
+        const eyeY = lookingDown ? 132 : 122;
+        ctx.fillStyle = '#f1eee8';
+        ctx.beginPath();
+        ctx.ellipse(92, eyeY, 13, lookingDown ? 4 : 7, 0, 0, Math.PI * 2);
+        ctx.ellipse(164, eyeY, 13, lookingDown ? 4 : 7, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#181716';
+        ctx.beginPath();
+        ctx.arc(92, eyeY + (lookingDown ? 1 : 0), 5.5, 0, Math.PI * 2);
+        ctx.arc(164, eyeY + (lookingDown ? 1 : 0), 5.5, 0, Math.PI * 2);
+        ctx.fill();
+        // Nose shadow
+        ctx.fillStyle = 'rgba(95,70,56,0.28)';
+        ctx.fillRect(123, 124, 10, 34);
+        // Mouth
+        ctx.strokeStyle = 'rgba(92,58,52,0.75)';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        if (stern) {
+          ctx.moveTo(104, 192);
+          ctx.quadraticCurveTo(128, 182, 152, 192);
+        } else {
+          ctx.moveTo(106, 188);
+          ctx.quadraticCurveTo(128, 190, 150, 188);
+        }
+        ctx.stroke();
+        return new THREE.CanvasTexture(c);
+      }
+
+      // =========================================================
+      // 3. THREE.JS SCENE SETUP (Narrow Japanese Office Hallway)
+      // =========================================================
+      const container = document.getElementById('canvas-container');
+      let webglReady = false;
+      let scene, camera, renderer;
+      let ambientLight, tubeMat;
+      let floorTex, wallTex;
+      const scrollingProps = [];
+      const HALL_HALF_W = 1.65;
+      const CORRIDOR_LEN = 48;
+
+      try {
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color('#bcc4c3');
+        scene.fog = new THREE.FogExp2('#b6c0bf', 0.048);
+
+        camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 70);
+        camera.position.set(0, 1.56, 1.4);
+
+        renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        container.appendChild(renderer.domElement);
+
+        ambientLight = new THREE.AmbientLight('#f2f8f7', 0.88);
+        scene.add(ambientLight);
+
+        const dirLight = new THREE.DirectionalLight('#f8fffd', 0.55);
+        dirLight.position.set(2, 6, 4);
+        scene.add(dirLight);
+
+        const hallLight = new THREE.PointLight('#eefcfb', 1.25, 22);
+        hallLight.position.set(0, 2.75, -6);
+        scene.add(hallLight);
+
+        floorTex = createFloorTexture();
+        wallTex = createWallTexture();
+        const exitTex = createExitSignTexture();
+        const bulletinTex = createBulletinTexture();
+
+        const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.38, metalness: 0.12 });
+        const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.92 });
+        const ceilMat = new THREE.MeshStandardMaterial({ color: '#cfd6d5', roughness: 0.95 });
+        tubeMat = new THREE.MeshBasicMaterial({ color: '#f4fffd' });
+
+        // Floor, ceiling, left/right walls
+        const floor = new THREE.Mesh(new THREE.PlaneGeometry(HALL_HALF_W * 2, CORRIDOR_LEN), floorMat);
+        floor.rotation.x = -Math.PI / 2;
+        floor.position.set(0, 0, -CORRIDOR_LEN / 2 + 4);
+        scene.add(floor);
+
+        const ceil = new THREE.Mesh(new THREE.PlaneGeometry(HALL_HALF_W * 2, CORRIDOR_LEN), ceilMat);
+        ceil.rotation.x = Math.PI / 2;
+        ceil.position.set(0, 2.9, -CORRIDOR_LEN / 2 + 4);
+        scene.add(ceil);
+
+        const wallL = new THREE.Mesh(new THREE.PlaneGeometry(CORRIDOR_LEN, 2.9), wallMat);
+        wallL.rotation.y = Math.PI / 2;
+        wallL.position.set(-HALL_HALF_W, 1.45, -CORRIDOR_LEN / 2 + 4);
+        scene.add(wallL);
+
+        const wallR = new THREE.Mesh(new THREE.PlaneGeometry(CORRIDOR_LEN, 2.9), wallMat);
+        wallR.rotation.y = -Math.PI / 2;
+        wallR.position.set(HALL_HALF_W, 1.45, -CORRIDOR_LEN / 2 + 4);
+        scene.add(wallR);
+
+        // Far back wall + glowing green emergency exit sign
+        const backWall = new THREE.Mesh(new THREE.PlaneGeometry(HALL_HALF_W * 2, 2.9), wallMat);
+        backWall.position.set(0, 1.45, -CORRIDOR_LEN + 4);
+        scene.add(backWall);
+
+        const exitSign = new THREE.Mesh(
+          new THREE.BoxGeometry(0.76, 0.28, 0.06),
+          new THREE.MeshBasicMaterial({ map: exitTex })
+        );
+        exitSign.position.set(0, 2.48, -22);
+        scene.add(exitSign);
+
+        // Repeating corridor props: fluorescent lights, office doors, bulletin boards, potted plants
+        const doorMat = new THREE.MeshStandardMaterial({ color: '#8a9194', roughness: 0.55, metalness: 0.2 });
+        const frameMat = new THREE.MeshStandardMaterial({ color: '#4f5658', roughness: 0.6 });
+        const potMat = new THREE.MeshStandardMaterial({ color: '#b46949', roughness: 0.85 });
+        const leafMat = new THREE.MeshStandardMaterial({ color: '#3b6e44', roughness: 0.8 });
+        const bulletinMat = new THREE.MeshBasicMaterial({ map: bulletinTex });
+
+        for (let i = 0; i < 8; i++) {
+          const zBase = -i * 5.2;
+
+          // Ceiling fluorescent light
+          const tube = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.05, 1.85), tubeMat);
+          tube.position.set(0, 2.86, zBase);
+          scene.add(tube);
+          scrollingProps.push(tube);
+
+          // Office doors on alternating sides
+          const side = i % 2 === 0 ? -1 : 1;
+          const doorGroup = new THREE.Group();
+          const door = new THREE.Mesh(new THREE.BoxGeometry(0.06, 2.15, 1.05), doorMat);
+          door.position.set(0, 1.075, 0);
+          const frame = new THREE.Mesh(new THREE.BoxGeometry(0.04, 2.22, 1.15), frameMat);
+          frame.position.set(-0.02 * side, 1.11, 0);
+          const handle = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.04, 0.16), new THREE.MeshStandardMaterial({ color: '#d4d8da', metalness: 0.8, roughness: 0.25 }));
+          handle.position.set(-0.06 * side, 1.02, 0.36);
+          doorGroup.add(door, frame, handle);
+          doorGroup.position.set(side * (HALL_HALF_W - 0.03), 0, zBase - 1.2);
+          scene.add(doorGroup);
+          scrollingProps.push(doorGroup);
+
+          // Bulletin board on opposite wall
+          const board = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.72, 1.02), bulletinMat);
+          board.position.set(-side * (HALL_HALF_W - 0.04), 1.56, zBase - 2.4);
+          scene.add(board);
+          scrollingProps.push(board);
+
+          // Potted plant every other segment
+          if (i % 2 === 1) {
+            const plant = new THREE.Group();
+            const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.12, 0.34, 10), potMat);
+            pot.position.y = 0.17;
+            const foliage = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28, 0), leafMat);
+            foliage.position.y = 0.56;
+            foliage.scale.set(0.9, 1.2, 0.9);
+            plant.add(pot, foliage);
+            plant.position.set(-side * (HALL_HALF_W - 0.28), 0, zBase - 0.6);
+            scene.add(plant);
+            scrollingProps.push(plant);
+          }
+        }
+
+        webglReady = true;
+      } catch (e) {
+        console.warn('WebGL init failed:', e);
+      }
+
+      // =========================================================
+      // 4. 5 NPC ARCHETYPES BUILDER
+      // =========================================================
+      const normalFaceTex = createFaceTexture('#e0c6ad', false, false);
+      const phoneFaceTex = createFaceTexture('#dcc1a7', true, false);
+      const bossFaceTex = createFaceTexture('#d8b89b', false, true);
+
+      function createCharacterMesh(type) {
+        const root = new THREE.Group();
+        const isBoss = type === 'boss';
+        const isCart = type === 'cart';
+        const isPhone = type === 'phone';
+        const isFeint = type === 'feint';
+
+        const suitColor = isBoss ? '#1f2937' : isCart ? '#d9a426' : isFeint ? '#3b82f6' : isPhone ? '#475569' : '#262b33';
+        const suitMat = new THREE.MeshStandardMaterial({ color: suitColor, roughness: 0.8 });
+        const pantsMat = new THREE.MeshStandardMaterial({ color: '#181b20', roughness: 0.9 });
+        const skinMat = new THREE.MeshStandardMaterial({ color: '#e0c6ad', roughness: 0.7 });
+        const hairMat = new THREE.MeshStandardMaterial({ color: isBoss ? '#6b7280' : isFeint ? '#4a3525' : '#191716', roughness: 0.92 });
+        const faceMat = new THREE.MeshStandardMaterial({
+          map: isBoss ? bossFaceTex : isPhone ? phoneFaceTex : normalFaceTex,
+          roughness: 0.7
+        });
+
+        const legGeo = new THREE.BoxGeometry(0.14, 0.76, 0.16);
+        const leftLeg = new THREE.Group();
+        leftLeg.position.set(-0.11, 0.76, 0);
+        const lMesh = new THREE.Mesh(legGeo, pantsMat); lMesh.position.y = -0.38; leftLeg.add(lMesh);
+        const rightLeg = new THREE.Group();
+        rightLeg.position.set(0.11, 0.76, 0);
+        const rMesh = new THREE.Mesh(legGeo, pantsMat); rMesh.position.y = -0.38; rightLeg.add(rMesh);
+
+        const torsoW = isBoss ? 0.56 : 0.44;
+        const torso = new THREE.Mesh(new THREE.BoxGeometry(torsoW, 0.62, 0.26), suitMat);
+        torso.position.y = 1.08;
+
+        // Boss red tie & gold lapel badge
+        if (isBoss) {
+          const tie = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.36, 0.04), new THREE.MeshStandardMaterial({ color: '#b91c1c', roughness: 0.5 }));
+          tie.position.set(0, 1.16, 0.14);
+          root.add(tie);
+          const badge = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.07, 0.04), new THREE.MeshStandardMaterial({ color: '#facc15', metalness: 0.7, roughness: 0.3 }));
+          badge.position.set(0.16, 1.24, 0.14);
+          root.add(badge);
+        }
+
+        const headGroup = new THREE.Group();
+        headGroup.position.set(0, 1.54, 0);
+        headGroup.add(new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.27, 0.23), [skinMat, skinMat, hairMat, skinMat, faceMat, hairMat]));
+        if (isPhone) headGroup.rotation.x = 0.48; // Tilted down looking at phone
+
+        const armGeo = new THREE.BoxGeometry(0.12, 0.52, 0.13);
+        const leftArm = new THREE.Group();
+        leftArm.position.set(-(torsoW / 2 + 0.07), 1.32, 0);
+        const laMesh = new THREE.Mesh(armGeo, suitMat); laMesh.position.y = -0.24; leftArm.add(laMesh);
+        const rightArm = new THREE.Group();
+        rightArm.position.set(torsoW / 2 + 0.07, 1.32, 0);
+        const raMesh = new THREE.Mesh(armGeo, suitMat); raMesh.position.y = -0.24; rightArm.add(raMesh);
+
+        if (isPhone) {
+          // Glowing smartphone held in front
+          const phone = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.16, 0.02), new THREE.MeshBasicMaterial({ color: '#7dd3fc' }));
+          phone.position.set(-0.08, -0.32, 0.24);
+          phone.rotation.x = -0.6;
+          rightArm.add(phone);
+          rightArm.rotation.x = -0.9;
+        } else if (isCart) {
+          // Wide metal box/cart blocking almost the whole hallway
+          const cartBase = new THREE.Mesh(
+            new THREE.BoxGeometry(1.95, 0.12, 0.9),
+            new THREE.MeshStandardMaterial({ color: '#64748b', metalness: 0.65, roughness: 0.35 })
+          );
+          cartBase.position.set(0, 0.18, 0.72);
+          const cartBox = new THREE.Mesh(
+            new THREE.BoxGeometry(1.85, 0.85, 0.76),
+            new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.5, roughness: 0.4 })
+          );
+          cartBox.position.set(0, 0.66, 0.72);
+          const handleBar = new THREE.Mesh(
+            new THREE.BoxGeometry(1.85, 0.06, 0.06),
+            new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.7, roughness: 0.3 })
+          );
+          handleBar.position.set(0, 1.05, 0.34);
+          root.add(cartBase, cartBox, handleBar);
+          leftArm.rotation.x = -0.85;
+          rightArm.rotation.x = -0.85;
+        } else if (isFeint) {
+          rightArm.rotation.z = -2.25;
+        }
+
+        if (isBoss) root.scale.setScalar(1.12);
+        root.add(leftLeg, rightLeg, torso, headGroup, leftArm, rightArm);
+
+        return { root, leftLeg, rightLeg, leftArm, rightArm, headGroup, phase: Math.random() * Math.PI * 2 };
+      }
+
+      // =========================================================
+      // 5. DOM REFERENCES
+      // =========================================================
+      const hud = document.getElementById('hud');
+      const startScreen = document.getElementById('start-screen');
+      const gameoverScreen = document.getElementById('gameover-screen');
+      const awkwardVig = document.getElementById('awkward-vignette');
+
+      const floorEl = document.getElementById('floor-value');
+      const scoreEl = document.getElementById('score-value');
+      const dodgeEl = document.getElementById('dodge-value');
+      const airBar = document.getElementById('air-bar');
+      const airLabel = document.getElementById('air-label');
+      const tempoCard = document.getElementById('tempo-card');
+      const tempoBar = document.getElementById('tempo-bar');
+      const tempoLabel = document.getElementById('tempo-label');
+      const streakCard = document.getElementById('streak-card');
+      const streakCardMobile = document.getElementById('streak-card-mobile');
+      const streakValEl = document.getElementById('streak-value');
+      const streakValMobileEl = document.getElementById('streak-value-mobile');
+      const streakSegments = document.getElementById('streak-segments');
+      const timerBar = document.getElementById('timer-bar');
+      const timerLabel = document.getElementById('timer-label');
+      const toastContainer = document.getElementById('toast-container');
+
+      const npcBadge = document.getElementById('npc-badge');
+      const npcBadgeInner = document.getElementById('npc-badge-inner');
+      const npcBadgeRole = document.getElementById('npc-badge-role');
+      const npcBadgeHint = document.getElementById('npc-badge-hint');
+
+      const finalFloorEl = document.getElementById('final-floor');
+      const finalMaxStreakEl = document.getElementById('final-max-streak');
+      const finalDodgesEl = document.getElementById('final-dodges');
+      const finalScoreEl = document.getElementById('final-score');
+      const finalReasonEl = document.getElementById('final-reason');
+      const copyShareBtn = document.getElementById('copy-share-btn');
+      const copyFeedback = document.getElementById('copy-feedback');
+
+      const startBtn = document.getElementById('start-btn');
+      const retryBtn = document.getElementById('retry-btn');
+      const backTitleBtn = document.getElementById('back-title-btn');
+      const muteBtn = document.getElementById('mute-btn');
+      const btnLeft = document.getElementById('btn-left');
+      const btnYield = document.getElementById('btn-yield');
+      const btnRight = document.getElementById('btn-right');
+
+      // =========================================================
+      // 6. GAME STATE & CORE LOOP
+      // =========================================================
+      const STATE = { START: 'start', PLAYING: 'playing', GAMEOVER: 'gameover' };
+      const STREAK_TARGET = 10;
+
+      let gameState = STATE.START;
+      let floor = 1;
+      let score = 0;
+      let totalDodges = 0;
+      let streak = 0;
+      let maxStreak = 0;
+      let air = 100;
+
+      let activeNpc = null;
+      let spawnPause = 0;
+      let lastFootstep = 0;
+      let lastTime = performance.now();
+
+      // 15-second progressive tempo ramp state
+      const TEMPO_RAMP_SEC = 15.0;
+      let elapsedTime = 0;
+      let tempoProgress = 0;
+      let speedMult = 1.0;
+
+      // Player camera animation state
+      let camTargetX = 0;
+      let camX = 0;
+      let camTilt = 0;
+      let camTargetTilt = 0;
+      let bowOffset = 0;
+      let bowTimer = 0;
+      let cameraShake = 0;
+      let awkwardFlash = 0;
+      let actionLock = 0;
+
+      const NPC_TYPES = {
+        normal: { label: '普通の会社員' },
+        phone:  { label: 'スマホ歩き' },
+        boss:   { label: '部長・上司' },
+        cart:   { label: '台車スタッフ' },
+        feint:  { label: 'フェイント陽キャ' },
+      };
+
+      function showToast(text, colorClass = 'text-white') {
+        const el = document.createElement('div');
+        el.className = `toast-anim px-4 py-1.5 rounded-full bg-neutral-950/90 backdrop-blur-md border border-white/20 text-xs sm:text-sm font-black whitespace-nowrap shadow-xl ${colorClass}`;
+        el.textContent = text;
+        toastContainer.innerHTML = '';
+        toastContainer.appendChild(el);
+      }
+
+      function updateAirUI() {
+        const c = Math.max(0, Math.min(100, Math.round(air)));
+        airBar.style.width = `${c}%`;
+        airBar.className = c <= 30
+          ? 'h-full bg-rose-500 transition-all duration-150'
+          : c <= 60
+            ? 'h-full bg-amber-400 transition-all duration-150'
+            : 'h-full bg-emerald-400 transition-all duration-150';
+        airLabel.textContent = `${c}%`;
+      }
+
+      function updateStreakUI() {
+        streakValEl.textContent = `${streak} / ${STREAK_TARGET}`;
+        streakValMobileEl.textContent = String(streak);
+        Array.from(streakSegments.children).forEach((seg, idx) => {
+          if (idx < streak) {
+            seg.className = streak === 9
+              ? 'h-2 rounded-sm bg-rose-400 transition-colors'
+              : 'h-2 rounded-sm bg-amber-400 transition-colors';
+          } else {
+            seg.className = 'h-2 rounded-sm bg-white/15 transition-colors';
+          }
+        });
+        const isBossRound = streak === 9 && gameState === STATE.PLAYING;
+        streakCard.classList.toggle('boss-pulse', isBossRound);
+        streakCardMobile.classList.toggle('boss-pulse', isBossRound);
+      }
+
+      function clearActiveNpc() {
+        if (activeNpc && scene) {
+          scene.remove(activeNpc.root);
+        }
+        activeNpc = null;
+        npcBadge.classList.add('hidden');
+      }
+
+      function getDecisionTime() {
+        // Tightens smoothly from 2.2s (at 0s) down to 0.95s (at 15s+)
+        return 2.2 - tempoProgress * 1.25;
+      }
+
+      function getSpawnGap() {
+        // Shortens smoothly from 0.22s (at 0s) down to 0.08s (at 15s+)
+        return 0.22 - tempoProgress * 0.14;
+      }
+
+      function updateNpcBadgeContent(npc) {
+        if (!npc || !npcBadgeRole || !npcBadgeHint || !npcBadgeInner) return;
+        const info = NPC_TYPES[npc.type] || { label: '会社員' };
+        npcBadgeRole.textContent = info.label;
+        npcBadgeInner.classList.remove('feint-pulse');
+
+        if (npc.type === 'boss') {
+          npcBadgeRole.className = 'text-[10px] font-bold tracking-wide text-amber-300 leading-none';
+          npcBadgeHint.textContent = '↓ 止まって会釈！';
+        } else if (npc.type === 'cart') {
+          npcBadgeRole.className = 'text-[10px] font-bold tracking-wide text-amber-300 leading-none';
+          npcBadgeHint.textContent = '↓ 止まって譲る！';
+        } else if (npc.type === 'feint') {
+          npcBadgeRole.className = 'text-[10px] font-bold tracking-wide text-sky-300 leading-none';
+          npcBadgeHint.textContent = npc.lane < 0 ? '← 左へ（注意！）' : '右へ（注意！） →';
+          if (npc.feintDone) npcBadgeInner.classList.add('feint-pulse');
+        } else if (npc.type === 'phone') {
+          npcBadgeRole.className = 'text-[10px] font-bold tracking-wide text-rose-300 leading-none';
+          npcBadgeHint.textContent = npc.lane < 0 ? '← 左に寄る' : '右に寄る →';
+        } else {
+          npcBadgeRole.className = 'text-[10px] font-bold tracking-wide text-emerald-300 leading-none';
+          npcBadgeHint.textContent = npc.lane < 0 ? '← 左へ来る' : '右へ来る →';
+        }
+      }
+
+      function updateTempoUI() {
+        if (!tempoBar || !tempoLabel) return;
+        tempoBar.style.width = `${(tempoProgress * 100).toFixed(1)}%`;
+        if (tempoProgress >= 1.0) {
+          tempoLabel.textContent = `MAX ${speedMult.toFixed(2)}x`;
+          tempoLabel.className = 'font-black text-rose-400 tabular-nums';
+          if (tempoCard) tempoCard.classList.add('border-rose-400/50');
+        } else {
+          tempoLabel.textContent = `${speedMult.toFixed(2)}x`;
+          tempoLabel.className = tempoProgress > 0.65
+            ? 'font-black text-amber-300 tabular-nums'
+            : 'font-black text-sky-300 tabular-nums';
+          if (tempoCard) tempoCard.classList.remove('border-rose-400/50');
+        }
+      }
+
+      function spawnNextNpc() {
+        clearActiveNpc();
+        if (!webglReady || !scene) return;
+
+        const r = Math.random();
+        let type = 'normal';
+        if (r < 0.30) type = 'normal';
+        else if (r < 0.50) type = 'phone';
+        else if (r < 0.68) type = 'boss';
+        else if (r < 0.84) type = 'cart';
+        else type = 'feint';
+
+        // lane: -1 (NPC on Left side -> player dodges Right), +1 (NPC on Right -> player dodges Left), 0 (center -> yield)
+        let lane = Math.random() < 0.5 ? -1 : 1;
+        if (type === 'boss' || type === 'cart') lane = 0;
+
+        const expected = lane === 0 ? 'yield' : lane < 0 ? 'right' : 'left';
+        const maxTime = getDecisionTime();
+        const meshObj = createCharacterMesh(type);
+        const startZ = -17.5;
+        const targetX = lane * 0.68;
+
+        activeNpc = {
+          ...meshObj,
+          type,
+          lane,
+          expected,
+          x: lane * 0.28,
+          targetX,
+          z: startZ,
+          speed: (17.5 / maxTime),
+          maxTime,
+          timer: maxTime,
+          feintDone: false,
+          feintAt: type === 'feint' ? maxTime * 0.62 : -1,
+        };
+
+        activeNpc.root.position.set(activeNpc.x, 0, activeNpc.z);
+        scene.add(activeNpc.root);
+        updateNpcBadgeContent(activeNpc);
+        npcBadge.classList.remove('hidden');
+      }
+
+      function triggerGameOver(reason) {
+        gameState = STATE.GAMEOVER;
+        clearActiveNpc();
+        hud.classList.add('hidden');
+        gameoverScreen.style.display = 'flex';
+        finalFloorEl.textContent = `${floor}F`;
+        finalMaxStreakEl.textContent = String(maxStreak);
+        finalDodgesEl.textContent = String(totalDodges);
+        finalScoreEl.textContent = String(score);
+        finalReasonEl.textContent = reason;
+        copyFeedback.textContent = '';
+        AudioEngine.playAwkwardBuzzer();
+      }
+
+      function handleAction(action) {
+        if (gameState !== STATE.PLAYING || !activeNpc || actionLock > 0) return;
+        AudioEngine.init();
+        AudioEngine.resume();
+
+        const npc = activeNpc;
+        actionLock = 0.14;
+
+        // Player camera movement
+        if (action === 'left') {
+          camTargetX = -0.68;
+          camTargetTilt = 0.06;
+          AudioEngine.playSwoosh();
+        } else if (action === 'right') {
+          camTargetX = 0.68;
+          camTargetTilt = -0.06;
+          AudioEngine.playSwoosh();
+        } else {
+          bowTimer = 0.24;
+          AudioEngine.playYieldChime();
+        }
+
+        if (action === npc.expected) {
+          // Correct dodge / yield
+          score += 100 * floor;
+          totalDodges++;
+          streak++;
+          if (streak > maxStreak) maxStreak = streak;
+          scoreEl.textContent = String(score);
+          dodgeEl.textContent = String(totalDodges);
+
+          if (action === 'yield') {
+            showToast(npc.type === 'boss' ? 'ナイス会釈！' : 'ナイス譲り！', 'text-amber-300');
+          } else {
+            showToast('ナイス回避！', 'text-emerald-300');
+          }
+          AudioEngine.playCorrectChime();
+
+          if (streak >= STREAK_TARGET) {
+            floor++;
+            streak = 0;
+            air = Math.min(100, air + 25);
+            floorEl.textContent = String(floor);
+            updateAirUI();
+            AudioEngine.playFloorUpFanfare();
+            showToast(`${floor - 1}F クリア → ${floor}Fへ！`, 'text-amber-300');
+          }
+          updateStreakUI();
+        } else {
+          // Wrong judgment / お見合い
+          streak = 0;
+          updateStreakUI();
+          cameraShake = 0.65;
+          awkwardFlash = 0.42;
+          AudioEngine.playAwkwardBuzzer();
+
+          let msg = 'あ、すいません…';
+          let reason = 'お見合いが重なりました。';
+          let dmg = 20;
+
+          if (npc.type === 'boss' && action !== 'yield') {
+            msg = '上司に会釈せず！';
+            reason = '上司への会釈を忘れ、社内の空気が凍りました…';
+            dmg = 24;
+          } else if (npc.type === 'cart' && action !== 'yield') {
+            msg = '台車に接触！';
+            reason = '台車にぶつかってしまいました…';
+            dmg = 24;
+          } else if (npc.lane !== 0 && action !== 'yield') {
+            msg = 'お見合い発生！「あ、すいません…」';
+            reason = '廊下でお見合いを連発し、気まずさが限界に…';
+            dmg = 20;
+          } else {
+            msg = 'そこで止まるのかい！';
+            reason = '不自然なタイミングで立ち止まり気まずくなりました…';
+            dmg = 18;
+          }
+
+          air = Math.max(0, air - dmg);
+          updateAirUI();
+          showToast(msg, 'text-rose-300');
+
+          if (air <= 0) {
+            triggerGameOver(reason);
+            return;
+          }
+        }
+
+        clearActiveNpc();
+        spawnPause = getSpawnGap();
+      }
+
+      function startGame() {
+        AudioEngine.init();
+        AudioEngine.resume();
+        floor = 1;
+        score = 0;
+        totalDodges = 0;
+        streak = 0;
+        maxStreak = 0;
+        air = 100;
+        elapsedTime = 0;
+        tempoProgress = 0;
+        speedMult = 1.0;
+        camX = 0;
+        camTargetX = 0;
+        camTilt = 0;
+        camTargetTilt = 0;
+        bowOffset = 0;
+        bowTimer = 0;
+        cameraShake = 0;
+        awkwardFlash = 0;
+        actionLock = 0;
+        spawnPause = 0;
+        lastTime = performance.now();
+
+        floorEl.textContent = '1';
+        scoreEl.textContent = '0';
+        dodgeEl.textContent = '0';
+        updateAirUI();
+        updateTempoUI();
+        updateStreakUI();
+
+        startScreen.style.display = 'none';
+        gameoverScreen.style.display = 'none';
+        hud.classList.remove('hidden');
+        gameState = STATE.PLAYING;
+        spawnNextNpc();
+        showToast('1F — スタート！', 'text-amber-300');
+      }
+
+      function backToTitle() {
+        gameState = STATE.START;
+        clearActiveNpc();
+        hud.classList.add('hidden');
+        gameoverScreen.style.display = 'none';
+        startScreen.style.display = 'flex';
+      }
+
+      // =========================================================
+      // 7. ANIMATION LOOP
+      // =========================================================
+      function projectNpcBadge() {
+        if (!activeNpc || !camera) return;
+        const pos = new THREE.Vector3(activeNpc.root.position.x, 2.08, activeNpc.root.position.z);
+        pos.project(camera);
+        if (pos.z > 1) {
+          npcBadge.classList.add('hidden');
+          return;
+        }
+        const x = (pos.x * 0.5 + 0.5) * window.innerWidth;
+        const y = (-pos.y * 0.5 + 0.5) * window.innerHeight;
+        npcBadge.style.left = `${x}px`;
+        npcBadge.style.top = `${Math.max(88, Math.min(window.innerHeight - 165, y))}px`;
+        npcBadge.classList.remove('hidden');
+      }
+
+      function animate(now) {
+        requestAnimationFrame(animate);
+        const dt = Math.min((now - lastTime) / 1000, 0.05);
+        lastTime = now;
+
+        // Progressive 15-second tempo ramp during active gameplay
+        if (gameState === STATE.PLAYING) {
+          elapsedTime += dt;
+          tempoProgress = Math.min(elapsedTime / TEMPO_RAMP_SEC, 1.0);
+          speedMult = 1.0 + tempoProgress * 0.95;
+          updateTempoUI();
+        }
+
+        if (actionLock > 0) actionLock = Math.max(0, actionLock - dt);
+        if (awkwardFlash > 0) {
+          awkwardFlash = Math.max(0, awkwardFlash - dt);
+          awkwardVig.style.opacity = awkwardFlash > 0 ? String(Math.min(1, awkwardFlash * 2.5)) : '0';
+        }
+
+        // Subtle fluorescent flicker
+        if (ambientLight && tubeMat) {
+          const flickerProb = floor >= 3 ? 0.03 : 0.01;
+          if (Math.random() < flickerProb) {
+            ambientLight.intensity = 0.65 + Math.random() * 0.14;
+            tubeMat.color.set('#c4d4d2');
+          } else {
+            ambientLight.intensity += (0.88 - ambientLight.intensity) * Math.min(1, dt * 14);
+            tubeMat.color.set('#f4fffd');
+          }
+        }
+
+        // Endless forward corridor scrolling scaled by speedMult
+        const walkSpeed = gameState === STATE.PLAYING ? 5.6 * speedMult : 2.2;
+        if (floorTex) floorTex.offset.y += dt * walkSpeed * 0.35;
+        if (wallTex) wallTex.offset.x -= dt * walkSpeed * 0.04;
+        for (const p of scrollingProps) {
+          p.position.z += dt * walkSpeed;
+          if (p.position.z > 4.5) p.position.z -= 41.6;
+        }
+
+        // Camera smooth sway, dodge shift/tilt, bow dip & shake
+        if (bowTimer > 0) {
+          bowTimer = Math.max(0, bowTimer - dt);
+          bowOffset = Math.sin((bowTimer / 0.24) * Math.PI) * 0.32;
+        } else {
+          bowOffset += (0 - bowOffset) * Math.min(1, dt * 18);
+        }
+
+        camX += (camTargetX - camX) * Math.min(1, dt * 18);
+        camTilt += (camTargetTilt - camTilt) * Math.min(1, dt * 18);
+        if (actionLock <= 0) {
+          camTargetX += (0 - camTargetX) * Math.min(1, dt * 12);
+          camTargetTilt += (0 - camTargetTilt) * Math.min(1, dt * 12);
+        }
+
+        if (camera) {
+          const swayY = Math.sin(now * 0.008) * (gameState === STATE.PLAYING ? 0.025 : 0.01);
+          if (cameraShake > 0) {
+            cameraShake = Math.max(0, cameraShake - dt * 2.8);
+            camera.position.x = camX + (Math.random() - 0.5) * cameraShake * 0.14;
+            camera.position.y = 1.56 + swayY - bowOffset;
+          } else {
+            camera.position.x = camX;
+            camera.position.y = 1.56 + swayY - bowOffset;
+          }
+          camera.rotation.z = camTilt;
+          camera.rotation.x = -bowOffset * 0.55;
+        }
+
+        if (gameState === STATE.PLAYING) {
+          if (spawnPause > 0) {
+            spawnPause -= dt;
+            if (spawnPause <= 0) spawnNextNpc();
+          } else if (activeNpc) {
+            activeNpc.z += activeNpc.speed * dt;
+            activeNpc.timer -= dt;
+
+            // Feint Guy switches lane halfway down!
+            if (activeNpc.type === 'feint' && !activeNpc.feintDone && activeNpc.timer <= activeNpc.feintAt) {
+              activeNpc.feintDone = true;
+              activeNpc.lane = -activeNpc.lane;
+              activeNpc.targetX = activeNpc.lane * 0.68;
+              activeNpc.expected = activeNpc.lane < 0 ? 'right' : 'left';
+              updateNpcBadgeContent(activeNpc);
+              AudioEngine.playFeintAlert();
+            }
+
+            // Move NPC smoothly toward target lane X (scaled by speedMult)
+            activeNpc.x += (activeNpc.targetX - activeNpc.x) * Math.min(1, dt * 9.5 * speedMult);
+            activeNpc.root.position.set(activeNpc.x, 0, activeNpc.z);
+
+            // Walk leg cycle scaled by speedMult
+            activeNpc.phase += dt * 12.0 * speedMult;
+            activeNpc.leftLeg.rotation.x = Math.sin(activeNpc.phase) * 0.46;
+            activeNpc.rightLeg.rotation.x = -Math.sin(activeNpc.phase) * 0.46;
+
+            // Energetic waving for Feint Guy
+            if (activeNpc.type === 'feint') {
+              activeNpc.rightArm.rotation.z = -2.1 + Math.sin(now * 0.022) * 0.38;
+            }
+
+            if (now - lastFootstep > 250 / speedMult) {
+              lastFootstep = now;
+              AudioEngine.playFootstep();
+            }
+
+            // Update countdown timer bar
+            const pct = Math.max(0, Math.min(100, (activeNpc.timer / activeNpc.maxTime) * 100));
+            timerBar.style.width = `${pct}%`;
+            timerBar.className = pct < 30
+              ? 'h-full bg-rose-500 transition-all duration-75'
+              : pct < 60
+                ? 'h-full bg-amber-400 transition-all duration-75'
+                : 'h-full bg-emerald-400 transition-all duration-75';
+            timerLabel.textContent = `${Math.max(0, activeNpc.timer).toFixed(1)}s`;
+
+            projectNpcBadge();
+
+            // Timeout = awkward collision / お見合い
+            if (activeNpc.timer <= 0) {
+              streak = 0;
+              updateStreakUI();
+              air = Math.max(0, air - 20);
+              updateAirUI();
+              cameraShake = 0.65;
+              awkwardFlash = 0.42;
+              AudioEngine.playAwkwardBuzzer();
+              showToast('判断遅れ！お見合い！', 'text-rose-300');
+              clearActiveNpc();
+              if (air <= 0) {
+                triggerGameOver('判断が間に合わず廊下で立ち尽くしました…');
+              } else {
+                spawnPause = getSpawnGap();
+              }
+            }
+          }
+        }
+
+        if (renderer && scene && camera) renderer.render(scene, camera);
+      }
+
+      // =========================================================
+      // 8. EVENT LISTENERS (Mouse, Touch & Keyboard)
+      // =========================================================
+      function bindBtn(el, fn) {
+        if (!el) return;
+        let lastTouch = 0;
+        el.addEventListener('touchstart', (e) => {
+          lastTouch = Date.now();
+          e.preventDefault();
+          e.stopPropagation();
+          fn();
+        }, { passive: false });
+        el.addEventListener('click', (e) => {
+          if (Date.now() - lastTouch < 400) return;
+          e.preventDefault();
+          e.stopPropagation();
+          fn();
+        });
+      }
+
+      bindBtn(startBtn, startGame);
+      bindBtn(retryBtn, startGame);
+      bindBtn(backTitleBtn, backToTitle);
+      bindBtn(btnLeft, () => handleAction('left'));
+      bindBtn(btnYield, () => handleAction('yield'));
+      bindBtn(btnRight, () => handleAction('right'));
+
+      bindBtn(muteBtn, () => {
+        AudioEngine.init();
+        AudioEngine.resume();
+        const next = !AudioEngine.isMuted();
+        AudioEngine.setMuted(next);
+        muteBtn.textContent = next ? '音: OFF' : '音: ON';
+      });
+
+      bindBtn(copyShareBtn, () => {
+        const text = `『廊下空気読み』で${floor}Fまで到達！（最大連続${maxStreak} / 回避数${totalDodges}） #廊下空気読み #ブラウザゲーム`;
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+          copyFeedback.textContent = '結果をコピーしました！';
+        } catch (_) {
+          copyFeedback.textContent = 'コピーできませんでした';
+        }
+        document.body.removeChild(ta);
+      });
+
+      window.addEventListener('keydown', (e) => {
+        if (gameState !== STATE.PLAYING) {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            startGame();
+          }
+          return;
+        }
+        if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') handleAction('left');
+        if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
+          e.preventDefault();
+          handleAction('yield');
+        }
+        if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') handleAction('right');
+      });
+
+      window.addEventListener('resize', () => {
+        if (!camera || !renderer) return;
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+      });
+
+      lastTime = performance.now();
+      requestAnimationFrame(animate);
+    });
+  </script>
+</body>
+</html>
